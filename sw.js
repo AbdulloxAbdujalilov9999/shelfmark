@@ -1,5 +1,5 @@
 // Shelfmark service worker: the app shell works offline; book search and sync always go to the network.
-const VERSION = 'shelfmark-v1';
+const VERSION = 'shelfmark-v2';
 const SHELL = ['/', '/index.html', '/styles.css', '/app.js', '/config.js', '/catalog.json', '/icon.svg', '/manifest.webmanifest',
   '/vendor/preact.umd.js', '/vendor/hooks.umd.js', '/vendor/htm.umd.js', '/vendor/supabase.js'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(VERSION).then(c => c.addAll(SHELL)).then(() => self.skipWaiting())); });

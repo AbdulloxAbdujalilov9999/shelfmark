@@ -34,7 +34,9 @@ const uid = () => 'b' + Date.now().toString(36) + Math.random().toString(36).sli
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const toInt = v => { const n = parseInt(String(v ?? '').replace(/[^\d-]/g, ''), 10); return Number.isFinite(n) ? n : null; };
 const hash = s => { let x = 2166136261; for (let i = 0; i < s.length; i++) { x ^= s.charCodeAt(i); x = Math.imul(x, 16777619); } return x >>> 0; };
-const norm = s => String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[ʻʼ'’`‘]/g, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+// Uzbek/Russian Cyrillic -> Uzbek Latin, so "Яшамоқ" finds "Yashamoq" and "bakhtiyor" finds "Baxtiyor"
+const CYR = { а: 'a', б: 'b', в: 'v', г: 'g', д: 'd', е: 'e', ё: 'yo', ж: 'j', з: 'z', и: 'i', й: 'y', к: 'k', л: 'l', м: 'm', н: 'n', о: 'o', п: 'p', р: 'r', с: 's', т: 't', у: 'u', ф: 'f', х: 'x', ц: 's', ч: 'ch', ш: 'sh', щ: 'sh', ъ: '', ы: 'i', ь: '', э: 'e', ю: 'yu', я: 'ya', ў: 'o', қ: 'q', ғ: 'g', ҳ: 'h' };
+const norm = s => String(s || '').toLowerCase().replace(/[а-яёўқғҳ]/g, c => CYR[c] ?? c).normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[ʻʼ'’`‘]/g, '').replace(/kh/g, 'x').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 const parseDate = s => { if (!s) return null; const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d); };
 const fmtDate = s => { const d = parseDate(s); return d ? d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }) : ''; };
 const daysBetween = (a, b) => Math.round((parseDate(b) - parseDate(a)) / 86400000);
@@ -408,8 +410,8 @@ const Online = {
       coverUrl: d.cover_i ? 'https://covers.openlibrary.org/b/id/' + d.cover_i + '-M.jpg' : '', isbn: (d.isbn || []).find(x => x.length === 13) || '', source: 'ol',
     }));
   },
-  async google(q, signal, limit = 8) {
-    const r = await fetch('https://www.googleapis.com/books/v1/volumes?printType=books&maxResults=' + limit + '&q=' + encodeURIComponent(q), { signal });
+  async google(q, signal, limit = 8, lang) {
+    const r = await fetch('https://www.googleapis.com/books/v1/volumes?printType=books&maxResults=' + limit + (lang ? '&langRestrict=' + lang : '') + '&q=' + encodeURIComponent(q), { signal });
     if (!r.ok) throw new Error('gb ' + r.status);
     const j = await r.json();
     return (j.items || []).map(it => it.volumeInfo || {}).filter(v => v.title).map(v => ({
@@ -423,9 +425,9 @@ const Online = {
   async search(q, signal) {
     const k = norm(q);
     if (this.cache.has(k)) return this.cache.get(k);
-    const [ol, gb] = await Promise.allSettled([this.openLibrary(q, signal), this.google(q, signal)]);
+    const [ol, gb, uz] = await Promise.allSettled([this.openLibrary(q, signal), this.google(q, signal), this.google(q, signal, 5, 'uz')]);
     if (signal && signal.aborted) throw Object.assign(new Error('aborted'), { name: 'AbortError' });
-    const a = ol.status === 'fulfilled' ? ol.value : [], g = gb.status === 'fulfilled' ? gb.value : [];
+    const a = ol.status === 'fulfilled' ? ol.value : [], g = [...(uz.status === 'fulfilled' ? uz.value : []), ...(gb.status === 'fulfilled' ? gb.value : [])];
     if (ol.status === 'rejected' && gb.status === 'rejected') throw new Error('offline');
     // merge: Open Library order first, fill gaps (pages, cover, blurb) from Google
     const out = [], idx = new Map();
