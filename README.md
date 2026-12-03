@@ -4,12 +4,10 @@ A personal reading tracker. Keep track of what you're reading, what you've finis
 
 ## Features
 
-- **Statuses:** Reading, Want to read, Finished, Paused, Did not finish
-- **Book details:** author, pages, year, format, start/finish dates, half-star rating, tags, favorites, notes, quotes with page numbers, reading log
-- **Title suggestions as you type:** a built-in catalog of ~660 popular books (including Uzbek and Russian literature) answers instantly, and live results from Open Library and Google Books cover almost any other book, with real cover images
-- **Covers:** real covers from Open Library / Google Books, a photo of your own copy, or a designed cover
-- **Search and filters:** search titles, authors, tags, notes and quotes; filter by status, tag or favorites; seven sort orders; cover or list view
-- **Stats:** yearly goal, books and pages per month and per year, reading streak, top authors, ratings, highlights
+- **Simple list:** each book has a title, author, status and date
+- **Statuses:** Reading, Want to read, Finished, Paused, Did not finish (the date is when you started, added, finished, paused or stopped)
+- **Title suggestions as you type:** a built-in catalog of ~750 books, including many Uzbek books and Uzbek translations, plus live results from Open Library and Google Books. Search understands Cyrillic and Latin Uzbek spellings.
+- **Stats:** yearly goal, books finished per month and per year, top authors
 - **Sync:** sign in with email and password and the same shelf shows on every device (Supabase, private per account)
 - **Works offline** and installs to your phone's home screen (PWA)
 - **Backup:** JSON backup, CSV export, Goodreads import

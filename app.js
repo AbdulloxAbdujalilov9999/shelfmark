@@ -13,17 +13,6 @@ const STATUSES = [
   { id: 'dnf', label: 'Did not finish', short: 'Didn’t finish', color: 'var(--st-dnf)' },
 ];
 const ST = Object.fromEntries(STATUSES.map(s => [s.id, s]));
-const FORMATS = [ { id: 'paper', label: 'Print' }, { id: 'ebook', label: 'E-book' }, { id: 'audio', label: 'Audiobook' } ];
-const PALETTE = ['#2F4858', '#7A2E3A', '#1F5F55', '#B07A2A', '#3B3F7A', '#6B4E3D', '#8C3B2E', '#2E5E8C', '#55652B', '#8E4870', '#1E3A34', '#A9542B'];
-const SORTS = [
-  { id: 'updated', label: 'Recently updated' },
-  { id: 'added', label: 'Recently added' },
-  { id: 'title', label: 'Title A–Z' },
-  { id: 'author', label: 'Author A–Z' },
-  { id: 'rating', label: 'Highest rated' },
-  { id: 'finished', label: 'Date finished' },
-  { id: 'progress', label: 'Progress' },
-];
 const MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
 
 /* ---------- utils ---------- */
@@ -52,33 +41,21 @@ const ls = {
 };
 
 function cleanBook(b) {
-  const out = {
+  const isDate = s => /^\d{4}-\d\d-\d\d$/.test(s || '');
+  const status = ST[b.status] ? b.status : 'want';
+  // older entries kept separate start/finish dates: carry the one that matches the status
+  let date = isDate(b.date) ? b.date : '';
+  if (!date) date = (status === 'finished' || status === 'dnf') && isDate(b.finishDate) ? b.finishDate : isDate(b.startDate) ? b.startDate : isDate(b.finishDate) ? b.finishDate : (b.addedAt || '').slice(0, 10);
+  if (!isDate(date)) date = today();
+  return {
     id: b.id || uid(),
     title: String(b.title || 'Untitled').trim().slice(0, 300),
     author: String(b.author || '').trim().slice(0, 200),
-    pages: toInt(b.pages) > 0 ? toInt(b.pages) : null,
-    year: toInt(b.year),
-    isbn: String(b.isbn || '').slice(0, 20),
-    format: FORMATS.some(f => f.id === b.format) ? b.format : 'paper',
-    status: ST[b.status] ? b.status : 'want',
-    progress: Math.max(0, toInt(b.progress) || 0),
-    startDate: /^\d{4}-\d\d-\d\d$/.test(b.startDate || '') ? b.startDate : '',
-    finishDate: /^\d{4}-\d\d-\d\d$/.test(b.finishDate || '') ? b.finishDate : '',
-    rating: clamp(Math.round((Number(b.rating) || 0) * 2) / 2, 0, 5),
-    tags: Array.isArray(b.tags) ? [...new Set(b.tags.map(t => String(t).trim()).filter(Boolean))].slice(0, 20) : [],
-    notes: String(b.notes || '').slice(0, 60000),
-    quotes: Array.isArray(b.quotes) ? b.quotes.filter(q => q && q.text).map(q => ({ id: q.id || uid(), text: String(q.text).slice(0, 4000), page: toInt(q.page), at: q.at || today() })).slice(0, 300) : [],
-    log: Array.isArray(b.log) ? b.log.filter(l => l && l.d).map(l => ({ d: l.d, p: Math.max(0, toInt(l.p) || 0) })).slice(-400) : [],
-    favorite: !!b.favorite,
-    cover: typeof b.cover === 'string' && b.cover.startsWith('data:image/') && b.cover.length < 200000 ? b.cover : '',
-    coverColor: Number.isInteger(b.coverColor) ? b.coverColor : null,
-    coverUrl: /^https:\/\/[^\s"'<>]+$/.test(b.coverUrl || '') ? b.coverUrl.slice(0, 500) : '',
-    description: String(b.description || '').slice(0, 1200),
+    status,
+    date,
     addedAt: b.addedAt || new Date().toISOString(),
     updatedAt: b.updatedAt || new Date().toISOString(),
   };
-  if (out.pages && out.progress > out.pages) out.progress = out.pages;
-  return out;
 }
 
 /* ---------- local persistence (IndexedDB, localStorage fallback) ---------- */
@@ -324,48 +301,8 @@ function useStore() {
 }
 
 /* ---------- book logic ---------- */
-function withStatus(b, status) {
-  const n = Object.assign({}, b, { status });
-  const t = today();
-  if (status === 'reading') {
-    if (!n.startDate) n.startDate = t;
-    if (b.status === 'finished' || b.status === 'dnf') n.finishDate = '';
-    if (b.status === 'finished') n.progress = 0;
-  } else if (status === 'finished') {
-    n.finishDate = n.finishDate || t;
-    if (!n.startDate) n.startDate = n.finishDate;
-    if (n.pages) n.progress = n.pages;
-    n.log = addLog(n.log, n.finishDate, n.pages || n.progress || 0);
-  } else if (status === 'dnf') {
-    if (!n.finishDate) n.finishDate = t;
-  } else if (status === 'want') {
-    // keep everything; it's just back on the list
-  }
-  return n;
-}
-function addLog(log, d, p) {
-  const L = (log || []).slice();
-  const last = L[L.length - 1];
-  if (last && last.d === d) L[L.length - 1] = { d, p }; else L.push({ d, p });
-  L.sort((a, b) => a.d < b.d ? -1 : a.d > b.d ? 1 : 0);
-  return L.slice(-400);
-}
-function withProgress(b, page) {
-  const p = clamp(Math.round(page), 0, total(b));
-  const n = Object.assign({}, b, { progress: p, log: addLog(b.log, today(), p) });
-  if (n.status === 'want' || n.status === 'paused') n.status = 'reading';
-  if (!n.startDate) n.startDate = today();
-  return n;
-}
-/** Page-read events derived from the progress log (+ finish fallback). */
-function pageEvents(b) {
-  const ev = [];
-  if (!b.pages && !(b.log && b.log.length)) return ev;
-  let prev = 0;
-  (b.log || []).forEach(l => { const d = l.p - prev; if (d > 0) ev.push({ d: l.d, n: d }); prev = Math.max(prev, l.p); });
-  if (b.status === 'finished' && b.pages && prev < b.pages && b.finishDate) ev.push({ d: b.finishDate, n: b.pages - prev });
-  return ev;
-}
+const DATE_LABEL = { reading: 'Started', want: 'Added', finished: 'Finished', paused: 'Paused', dnf: 'Stopped' };
+const dateLabel = s => DATE_LABEL[s] || 'Date';
 
 /* ---------- offline catalog ---------- */
 let CATALOG = [];
@@ -490,49 +427,9 @@ const I = {
 const Mark = html`<svg class="brand-mark" viewBox="0 0 26 30" aria-hidden="true"><rect x="1" y="1" width="20" height="28" rx="2.5" fill="var(--accent)"/><rect x="1" y="1" width="3.5" height="28" rx="1.5" fill="rgba(0,0,0,.2)"/><path d="M14 1h6v13l-3-2.4L14 14z" fill="var(--gold)"/></svg>`;
 
 /* ---------- small components ---------- */
-const badCovers = new Set();
-function Cover({ book, cls = '' }) {
-  const [, force] = useState(0);
-  if (book.cover) return html`<div class=${'cover ' + cls}><img src=${book.cover} alt="" loading="lazy" /></div>`;
-  const hsh = hash((book.title || '') + '|' + (book.author || ''));
-  const color = PALETTE[Number.isInteger(book.coverColor) ? book.coverColor % PALETTE.length : hsh % PALETTE.length];
-  const v = (hsh >> 4) % 4;
-  const url = book.coverUrl && !badCovers.has(book.coverUrl) ? book.coverUrl : '';
-  return html`<div class=${'cover ' + cls} aria-hidden="true">
-    <div class=${'gen v' + v} style=${'background:' + color}>
-      <div class="gt">${book.title || 'Untitled'}</div>
-      <div class="ga">${book.author || ''}</div>
-    </div>
-    ${url && html`<img key=${url} class="fade" src=${url} alt="" loading="lazy" referrerpolicy="no-referrer"
-      onLoad=${e => { const im = e.currentTarget; if (im.naturalWidth < 20) { badCovers.add(url); force(x => x + 1); } else im.classList.add('on'); }}
-      onError=${() => { badCovers.add(url); force(x => x + 1); }} />`}
-  </div>`;
-}
 function StatusPill({ status }) {
   const s = ST[status]; if (!s) return null;
   return html`<span class="pill" style=${'--c:' + s.color}>${s.short}</span>`;
-}
-function Stars({ value = 0, onChange, size }) {
-  const ref = useRef();
-  const [hover, setHover] = useState(null);
-  const shown = hover != null ? hover : value;
-  const fromEvent = e => { const r = ref.current.getBoundingClientRect(); return clamp(Math.ceil(((e.clientX - r.left) / r.width) * 10) / 2, 0.5, 5); };
-  const star5 = Array.from({ length: 5 }, (_, i) => html`<span key=${i} style="display:contents">${I.star}</span>`);
-  const props = onChange ? {
-    role: 'slider', tabIndex: 0, 'aria-label': 'Rating', 'aria-valuemin': 0, 'aria-valuemax': 5, 'aria-valuenow': value, 'aria-valuetext': value ? value + ' out of 5 stars' : 'Not rated',
-    onPointerMove: e => { if (e.pointerType === 'mouse') setHover(fromEvent(e)); },
-    onPointerLeave: () => setHover(null),
-    onClick: e => { const v = fromEvent(e); onChange(v === value ? 0 : v); setHover(null); },
-    onKeyDown: e => {
-      if (e.key === 'ArrowRight' || e.key === 'ArrowUp') { e.preventDefault(); onChange(clamp(value + 0.5, 0, 5)); }
-      if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') { e.preventDefault(); onChange(clamp(value - 0.5, 0, 5)); }
-      if (e.key === 'Delete' || e.key === 'Backspace' || e.key === '0') onChange(0);
-    },
-  } : { 'aria-label': value ? value + ' out of 5 stars' : 'Not rated', role: 'img' };
-  return html`<span ref=${ref} class=${'stars ' + (onChange ? 'interactive' : '') + (size ? ' ' + size : '')} ...${props}>
-    <span class="layer bg">${star5}</span>
-    <span class="layer fg" style=${'width:' + (shown / 5 * 100) + '%'}>${star5}</span>
-  </span>`;
 }
 function Modal({ onClose, kind = '', size = '', label, children }) {
   useEffect(() => {
@@ -569,12 +466,11 @@ function TitleAutocomplete({ value, onInput, onPick, books, onOpenExisting, auto
   const inputRef = useRef();
   useEffect(() => { if (autoFocus && inputRef.current) setTimeout(() => inputRef.current && inputRef.current.focus(), 60); }, []);
   const q = value.trim();
-  const local = useMemo(() => searchCatalog(q, 5), [q, CATALOG.length]);
+  const local = useMemo(() => searchCatalog(q, 6), [q, CATALOG.length]);
   const shelf = useMemo(() => {
     const nq = norm(q); if (nq.length < 2) return [];
     return books.map(b => [scoreMatch(nq, norm(b.title), norm(b.author)), b]).filter(x => x[0] > 0).sort((a, b) => b[0] - a[0]).slice(0, 3).map(x => x[1]);
   }, [q, books]);
-
   useEffect(() => {
     if (q.length < 2) { if (ctl.current) ctl.current.abort(); setWeb({ q: '', items: [], state: 'idle' }); return; }
     if (web.q === q && web.state !== 'error') return;
@@ -588,30 +484,14 @@ function TitleAutocomplete({ value, onInput, onPick, books, onOpenExisting, auto
     return () => clearTimeout(t);
   }, [q]);
   useEffect(() => () => ctl.current && ctl.current.abort(), []);
-
-  // local catalog first (instant), then live results that aren't duplicates
-  const webItems = useMemo(() => {
-    const seen = new Set(local.map(Online.key));
-    return web.items.filter(b => !seen.has(Online.key(b)));
-  }, [web, local]);
-  // enrich local hits with covers from live results when they match
-  const localItems = useMemo(() => {
-    const m = new Map(web.items.map(b => [Online.key(b), b]));
-    return local.map(b => { const w = m.get(Online.key(b)); return w ? Object.assign({}, b, { coverUrl: w.coverUrl, isbn: w.isbn, blurb: w.blurb || '' }) : b; });
-  }, [local, web]);
-
+  const webItems = useMemo(() => { const seen = new Set(local.map(Online.key)); return web.items.filter(b => !seen.has(Online.key(b))); }, [web, local]);
   const items = [];
   shelf.forEach(b => items.push({ kind: 'shelf', b }));
-  localItems.forEach(b => items.push({ kind: 'cat', b }));
+  local.forEach(b => items.push({ kind: 'cat', b }));
   webItems.forEach(b => items.push({ kind: 'web', b }));
   const visible = open && q.length >= 2;
   const loading = web.state === 'loading';
-
-  const choose = it => {
-    if (!it) return;
-    if (it.kind === 'shelf') { setOpen(false); onOpenExisting(it.b); return; }
-    onPick(it.b); setOpen(false); setActive(-1);
-  };
+  const choose = it => { if (!it) return; if (it.kind === 'shelf') { setOpen(false); onOpenExisting(it.b); return; } onPick(it.b); setOpen(false); setActive(-1); };
   const onKey = e => {
     if (!visible) return;
     if (e.key === 'ArrowDown') { e.preventDefault(); setActive(a => Math.min(items.length - 1, a + 1)); }
@@ -619,10 +499,8 @@ function TitleAutocomplete({ value, onInput, onPick, books, onOpenExisting, auto
     else if (e.key === 'Enter' && active >= 0) { e.preventDefault(); choose(items[active]); }
     else if (e.key === 'Escape') { e.stopPropagation(); setOpen(false); }
   };
-  const sub = b => [b.author, b.year && b.year > 0 ? b.year : '', b.pages ? b.pages + ' pages' : ''].filter(Boolean).join(' · ');
-  const bookRow = (it) => { const i = items.indexOf(it); return html`<button type="button" class="ac-item" role="option" aria-selected=${active === i} onMouseDown=${e => e.preventDefault()} onClick=${() => choose(it)} onMouseEnter=${() => setActive(i)}>
-    <${Cover} book=${it.b} cls="tiny" /><span class="txt"><span class="t">${it.b.title}</span><span class="s">${it.kind === 'shelf' ? (ST[it.b.status] ? ST[it.b.status].label : '') + ' · open' : sub(it.b)}</span></span></button>`; };
-
+  const row = it => { const i = items.indexOf(it); return html`<button type="button" class="ac-item" role="option" aria-selected=${active === i} onMouseDown=${e => e.preventDefault()} onClick=${() => choose(it)} onMouseEnter=${() => setActive(i)}>
+    <span class="txt"><span class="t">${it.b.title}</span><span class="s">${it.kind === 'shelf' ? (ST[it.b.status] ? ST[it.b.status].label : '') + ' · open' : it.b.author || 'Unknown author'}</span></span></button>`; };
   return html`<div class="ac">
     <input ref=${inputRef} id="f-title" class="input" autocomplete="off" spellcheck="false" placeholder="Start typing a title or author…" value=${value}
       role="combobox" aria-expanded=${visible} aria-autocomplete="list"
@@ -630,557 +508,196 @@ function TitleAutocomplete({ value, onInput, onPick, books, onOpenExisting, auto
       onFocus=${() => setOpen(true)} onBlur=${() => setTimeout(() => setOpen(false), 120)} onKeyDown=${onKey} />
     ${visible && (items.length > 0 || loading || web.state !== 'idle') && html`<div class="ac-list" role="listbox">
       ${shelf.length > 0 && html`<div class="ac-group">Already on your shelf</div>`}
-      ${items.filter(i => i.kind === 'shelf').map(bookRow)}
-      ${(localItems.length > 0 || webItems.length > 0) && html`<div class="ac-group">Suggestions</div>`}
-      ${items.filter(i => i.kind === 'cat').map(bookRow)}
-      ${items.filter(i => i.kind === 'web').map(bookRow)}
-      ${loading && html`<div class="ac-loading"><span class="spinner"></span>Searching millions of books…</div>`}
-      ${web.q === q && web.state === 'error' && html`<div class="ac-loading">Online search isn’t reachable right now. You can still type the details yourself.</div>`}
-      ${web.q === q && web.state === 'done' && items.length === 0 && html`<div class="ac-loading">No matching books found. Check the spelling, or fill in the details yourself.</div>`}
+      ${items.filter(i => i.kind === 'shelf').map(row)}
+      ${(local.length > 0 || webItems.length > 0) && html`<div class="ac-group">Suggestions</div>`}
+      ${items.filter(i => i.kind !== 'shelf').map(row)}
+      ${loading && html`<div class="ac-loading"><span class="spinner"></span>Searching more books…</div>`}
+      ${web.q === q && web.state === 'error' && items.length === 0 && html`<div class="ac-loading">Online search isn’t reachable right now. Type the title and author yourself.</div>`}
+      ${web.q === q && web.state === 'done' && items.length === 0 && html`<div class="ac-loading">No matches. Type the title and author yourself.</div>`}
     </div>`}
   </div>`;
 }
 
-/* ---------- cover upload ---------- */
-function readCover(file) {
-  return new Promise((resolve, reject) => {
-    if (!file || !file.type.startsWith('image/')) return reject(new Error('Choose an image file.'));
-    const url = URL.createObjectURL(file);
-    const img = new Image();
-    img.onload = () => {
-      const W = 360, H = 540;
-      const c = document.createElement('canvas'); c.width = W; c.height = H;
-      const ctx = c.getContext('2d');
-      const s = Math.max(W / img.width, H / img.height);
-      const w = img.width * s, h = img.height * s;
-      ctx.drawImage(img, (W - w) / 2, (H - h) / 2, w, h);
-      URL.revokeObjectURL(url);
-      let q = 0.82, out = c.toDataURL('image/jpeg', q);
-      while (out.length > 150000 && q > 0.4) { q -= 0.1; out = c.toDataURL('image/jpeg', q); }
-      resolve(out);
-    };
-    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('That image couldn’t be read.')); };
-    img.src = url;
-  });
-}
-
-/* ---------- book form ---------- */
-function BookForm({ initial, onClose, onSaved, books, onOpenExisting }) {
-  const editing = !!(initial && initial.id && Store.books[initial.id]);
-  const [f, setF] = useState(() => Object.assign({
-    title: '', author: '', pages: '', year: '', format: 'paper', status: 'reading', progress: '', startDate: today(), finishDate: '', rating: 0, tags: [], notes: '', cover: '', coverUrl: '', isbn: '', coverColor: null, description: '',
-  }, initial || {}, initial ? { pages: initial.pages || '', year: initial.year || '', progress: initial.progress || '' } : {}));
-  const [picked, setPicked] = useState(false);
-  const [tagText, setTagText] = useState('');
+/* ---------- book form (add + edit) ---------- */
+function BookForm({ initial, onClose, books, onOpenExisting }) {
+  const editing = !!(initial && initial.id && Store.books[initial.id] && !Store.books[initial.id].deleted);
+  const [f, setF] = useState(() => Object.assign({ title: '', author: '', status: 'reading', date: today() }, initial || {}));
+  const [dateTouched, setDateTouched] = useState(editing);
   const [err, setErr] = useState('');
-  const fileRef = useRef();
   const set = (k, v) => setF(o => Object.assign({}, o, { [k]: v }));
-
-  const pick = b => {
-    setF(o => {
-      const base = (o.tags || []).filter(t => !(o._auto || []).includes(t));
-      const genres = (b.genres || []).filter(g => !base.includes(g));
-      return Object.assign({}, o, {
-        title: b.title, author: b.author || o.author, pages: b.pages || o.pages, year: b.year || o.year,
-        tags: [...base, ...genres].slice(0, 10), _auto: genres, description: b.blurb || '', coverUrl: b.coverUrl || '', isbn: b.isbn || '',
-      });
-    });
-    setPicked(true);
-    if (!b.coverUrl || !b.pages) Online.enrich(b).then(m => {
-      if (!m) return;
-      setF(o => o.title !== b.title ? o : Object.assign({}, o, { coverUrl: o.coverUrl || m.coverUrl || '', pages: o.pages || m.pages || '', description: o.description || m.blurb || '', isbn: o.isbn || m.isbn || '' }));
-    });
-  };
-  const [coverChoices, setCoverChoices] = useState(null);
-  const findCovers = () => {
-    if (!f.title.trim()) { setErr('Add a title first, then look for covers.'); return; }
-    setCoverChoices('loading');
-    Online.covers(f.title, f.author).then(list => setCoverChoices(list)).catch(() => setCoverChoices([]));
-  };
-  const addTag = () => { const t = tagText.trim().replace(/,$/, ''); if (t) set('tags', [...new Set([...(f.tags || []), t])]); setTagText(''); };
-  const onFile = async e => { const file = e.target.files && e.target.files[0]; e.target.value = ''; if (!file) return; try { set('cover', await readCover(file)); } catch (x) { toast(x.message); } };
-
+  const setStatus = s => setF(o => Object.assign({}, o, { status: s, date: dateTouched ? o.date : today() }));
   const submit = e => {
     e.preventDefault();
-    if (!f.title.trim()) { setErr('Add a title so you can find this book later.'); return; }
-    let b = Object.assign({}, initial || {}, f, {
-      id: (initial && initial.id) || uid(),
-      pages: toInt(f.pages), year: toInt(f.year), progress: toInt(f.progress) || 0,
-      tags: tagText.trim() ? [...new Set([...(f.tags || []), tagText.trim()])] : f.tags,
-    });
-    if (!editing) {
-      b.addedAt = new Date().toISOString();
-      b.log = [];
-      if (b.status === 'reading' && b.progress > 0) b.log = addLog([], today(), b.progress);
-      if (b.status === 'finished') { b = withStatus(Object.assign({}, b, { status: 'want' }), 'finished'); if (f.finishDate) b.finishDate = f.finishDate; if (f.startDate) b.startDate = f.startDate; b.log = [{ d: b.finishDate, p: b.pages || 0 }]; }
-      if (b.status === 'want') { b.startDate = ''; b.finishDate = ''; }
-    } else if (initial.status !== b.status) {
-      const keep = { startDate: b.startDate, finishDate: b.finishDate };
-      b = withStatus(Object.assign({}, b, { status: initial.status }), b.status);
-      if (keep.startDate) b.startDate = keep.startDate;
-      if (keep.finishDate && (b.status === 'finished' || b.status === 'dnf')) b.finishDate = keep.finishDate;
-    }
+    if (!f.title.trim()) { setErr('Add a title.'); return; }
+    const b = Object.assign({}, editing ? Store.books[initial.id] : {}, f, { id: editing ? initial.id : uid() });
+    if (!editing) b.addedAt = new Date().toISOString();
     Store.put(b);
-    toast(editing ? 'Saved changes' : '“' + b.title + '” added to your shelf');
-    onSaved(b.id);
+    toast(editing ? 'Saved' : '“' + b.title.trim() + '” added');
+    onClose();
   };
-
-  const preview = { title: f.title || 'Your book', author: f.author, cover: f.cover, coverUrl: f.coverUrl, coverColor: f.coverColor };
-  const st = f.status;
-  return html`<${Modal} onClose=${onClose} label=${editing ? 'Edit book' : 'Add a book'}>
+  const del = () => {
+    const copy = Object.assign({}, Store.books[initial.id]);
+    Store.remove(initial.id); onClose();
+    toast('Removed “' + copy.title + '”', { label: 'Undo', fn: () => Store.put(copy) }, 7000);
+  };
+  return html`<${Modal} onClose=${onClose} size="small" label=${editing ? 'Edit book' : 'Add a book'}>
     <form onSubmit=${submit} noValidate>
       <div class="sheet-head"><h2>${editing ? 'Edit book' : 'Add a book'}</h2><button type="button" class="icon-btn ghost" aria-label="Close" onClick=${onClose}>${I.x}</button></div>
       <div class="sheet-body">
         <label class="field"><span>Title</span>
-          <${TitleAutocomplete} value=${f.title} onInput=${v => { set('title', v); setErr(''); setPicked(false); }} onPick=${pick} books=${books.filter(b => !initial || b.id !== initial.id)} onOpenExisting=${onOpenExisting} autoFocus=${!editing} />
-          ${picked && html`<span class="picked">${I.sparkle} Details filled in. Check them and change anything you like.</span>`}
-          ${err && html`<span style="color:var(--st-dnf);font-size:13px">${err}</span>`}
+          <${TitleAutocomplete} value=${f.title} onInput=${v => { set('title', v); setErr(''); }} onPick=${b => setF(o => Object.assign({}, o, { title: b.title, author: b.author || o.author }))}
+            books=${books.filter(b => !initial || b.id !== initial.id)} onOpenExisting=${onOpenExisting} autoFocus=${!editing} />
+          ${err && html`<span class="err">${err}</span>`}
         </label>
-        <div class="grid2">
-          <label class="field"><span>Author</span><input id="f-author" class="input" value=${f.author} onInput=${e => set('author', e.target.value)} /></label>
-          <div class="grid2">
-            <label class="field"><span>Pages</span><input id="f-pages" class="input num" inputmode="numeric" value=${f.pages} onInput=${e => set('pages', e.target.value.replace(/\D/g, ''))} /></label>
-            <label class="field"><span>Published</span><input id="f-year" class="input num" inputmode="numeric" placeholder="Year" value=${f.year} onInput=${e => set('year', e.target.value.replace(/[^\d-]/g, ''))} /></label>
-          </div>
-        </div>
+        <label class="field"><span>Author</span><input id="f-author" class="input" value=${f.author} onInput=${e => set('author', e.target.value)} /></label>
         <div class="field"><span>Status</span>
-          <div class="statuspick" role="group" aria-label="Status">${STATUSES.map(s => html`<button type="button" style=${'--c:' + s.color} aria-pressed=${st === s.id} onClick=${() => set('status', s.id)}><i></i>${s.short}</button>`)}</div>
+          <div class="statuspick" role="group" aria-label="Status">${STATUSES.map(s => html`<button type="button" style=${'--c:' + s.color} aria-pressed=${f.status === s.id} onClick=${() => setStatus(s.id)}><i></i>${s.short}</button>`)}</div>
         </div>
-        ${st !== 'want' && html`<div class="grid3">
-          <label class="field"><span>Started</span><input id="f-start" type="date" class="input" value=${f.startDate} onInput=${e => set('startDate', e.target.value)} /></label>
-          ${(st === 'finished' || st === 'dnf') && html`<label class="field"><span>${st === 'dnf' ? 'Stopped' : 'Finished'}</span><input id="f-finish" type="date" class="input" value=${f.finishDate || today()} onInput=${e => set('finishDate', e.target.value)} /></label>`}
-          ${(st === 'reading' || st === 'paused' || st === 'dnf') && html`<label class="field"><span>${f.pages ? 'Current page' : 'Progress %'}</span><input id="f-progress" class="input num" inputmode="numeric" value=${f.progress} onInput=${e => set('progress', e.target.value.replace(/\D/g, ''))} /></label>`}
-        </div>`}
-        <div class="grid2">
-          <label class="field"><span>Format</span>
-            <select id="f-format" class="input" value=${f.format} onChange=${e => set('format', e.target.value)}>${FORMATS.map(o => html`<option value=${o.id}>${o.label}</option>`)}</select>
-          </label>
-          ${st !== 'want' && html`<div class="field"><span>Your rating</span><div style="display:flex;align-items:center;gap:10px;height:42px"><${Stars} value=${f.rating} onChange=${v => set('rating', v)} />${f.rating > 0 && html`<span class="muted num" style="font-size:13px">${f.rating}</span>`}</div></div>`}
-        </div>
-        <div class="field"><span>Tags</span>
-          <div class="tags">
-            ${(f.tags || []).map(t => html`<span class="tag" key=${t}>${t}<button type="button" aria-label=${'Remove ' + t} onClick=${() => set('tags', f.tags.filter(x => x !== t))}>${I.x}</button></span>`)}
-            <input id="f-tag" class="tag-input" placeholder="Add tag…" value=${tagText} onInput=${e => { const v = e.target.value; if (v.endsWith(',')) { setTagText(v.slice(0, -1)); setTimeout(addTag); } else setTagText(v); }} onKeyDown=${e => { if (e.key === 'Enter') { e.preventDefault(); addTag(); } }} onBlur=${addTag} />
-          </div>
-        </div>
-        <div class="field"><span>Cover</span>
-          <div class="coverpick">
-            <${Cover} book=${preview} />
-            <div style="display:grid;gap:10px;min-width:0">
-              <div style="display:flex;gap:8px;flex-wrap:wrap">
-                <button type="button" class="btn sm" onClick=${findCovers}>${I.search} Find cover</button>
-                <button type="button" class="btn sm" onClick=${() => fileRef.current.click()}>${I.camera} ${f.cover ? 'Change photo' : 'Add a photo'}</button>
-                ${(f.cover || f.coverUrl) && html`<button type="button" class="btn sm ghost" onClick=${() => setF(o => Object.assign({}, o, { cover: '', coverUrl: '' }))}>Use designed cover</button>`}
-                <input ref=${fileRef} type="file" accept="image/*" hidden onChange=${onFile} />
-              </div>
-              ${coverChoices === 'loading' && html`<div class="ac-loading" style="padding:4px 0"><span class="spinner"></span>Looking for covers…</div>`}
-              ${Array.isArray(coverChoices) && (coverChoices.length ? html`<div class="coverchoices" role="group" aria-label="Cover choices">${coverChoices.map(u => html`<button type="button" key=${u} aria-label="Use this cover" onClick=${() => { setF(o => Object.assign({}, o, { coverUrl: u, cover: '' })); setCoverChoices(null); }}><${Cover} book=${{ title: f.title, author: f.author, coverUrl: u }} /></button>`)}</div>` : html`<span class="muted" style="font-size:12.5px">No covers found online. Add a photo instead.</span>`)}
-              ${!f.cover && !f.coverUrl && html`<div class="swatches" role="group" aria-label="Cover color">${PALETTE.map((c, i) => html`<button type="button" aria-label=${'Color ' + (i + 1)} aria-pressed=${f.coverColor === i} style=${'background:' + c} onClick=${() => set('coverColor', f.coverColor === i ? null : i)}></button>`)}</div>`}
-              <span class="muted" style="font-size:12.5px">Pick a real cover, snap a photo of your copy, or keep a designed cover in the color you like.</span>
-            </div>
-          </div>
-        </div>
-        <label class="field"><span>Notes</span><textarea id="f-notes" class="textarea" placeholder="Thoughts, why you picked it up, who recommended it…" value=${f.notes} onInput=${e => set('notes', e.target.value)}></textarea></label>
+        <label class="field"><span>${dateLabel(f.status)}</span><input id="f-date" type="date" class="input" value=${f.date} max="2100-12-31" onInput=${e => { set('date', e.target.value || today()); setDateTouched(true); }} /></label>
       </div>
       <div class="sheet-foot">
+        ${editing && html`<${ConfirmButton} label="Delete" confirmLabel="Tap again to delete" onConfirm=${del} cls="btn ghost danger" />`}
+        <span style="flex:1"></span>
         <button type="button" class="btn ghost" onClick=${onClose}>Cancel</button>
-        <button type="submit" class="btn primary">${editing ? 'Save changes' : 'Add to shelf'}</button>
+        <button type="submit" class="btn primary">${editing ? 'Save' : 'Add to shelf'}</button>
       </div>
     </form>
   </${Modal}>`;
 }
 
-/* ---------- progress modal ---------- */
-function ProgressEditor({ book, onDone, compact }) {
-  const [p, setP] = useState(book.progress || 0);
-  useEffect(() => setP(book.progress || 0), [book.id, book.progress]);
-  const T = total(book);
-  const save = () => { Store.put(withProgress(book, p)); toast('Progress saved: ' + (book.pages ? 'page ' + p : p + '%')); onDone && onDone(); };
-  const finish = () => { Store.put(withStatus(book, 'finished')); toast('Finished “' + book.title + '”. Nice work!'); onDone && onDone(); };
-  const changed = p !== (book.progress || 0);
-  return html`<div class="progress-edit">
-    <div style="display:flex;justify-content:space-between;align-items:flex-end;gap:12px;flex-wrap:wrap">
-      <div class="big num">${Math.round(p / T * 100)}% <small>${book.pages ? 'page ' + p + ' of ' + book.pages : 'progress'}</small></div>
-      <label style="display:flex;align-items:center;gap:8px;font-size:13px" class="muted">${book.pages ? 'Page' : '%'}
-        <input id=${'p-num-' + book.id} class="input num-input num" inputmode="numeric" value=${p} onInput=${e => setP(clamp(toInt(e.target.value) || 0, 0, T))} onKeyDown=${e => { if (e.key === 'Enter') { e.preventDefault(); save(); } }} />
-      </label>
-    </div>
-    <input id=${'p-range-' + book.id} type="range" min="0" max=${T} value=${p} onInput=${e => setP(+e.target.value)} aria-label="Progress" />
-    <div class="quick">
-      ${(book.pages ? [10, 25, 50] : [5, 10, 25]).map(n => html`<button type="button" class="btn sm" onClick=${() => setP(x => clamp(x + n, 0, T))}>+${n}</button>`)}
-      <span style="flex:1"></span>
-      ${!compact && html`<button type="button" class="btn sm ghost" onClick=${finish}>I finished it</button>`}
-      <button type="button" class="btn sm primary" disabled=${!changed} onClick=${save}>Save progress</button>
-    </div>
-    ${compact && html`<button type="button" class="btn" onClick=${finish}>I finished it</button>`}
+/* ---------- library ---------- */
+const SORTS2 = [ { id: 'date', label: 'Newest date' }, { id: 'old', label: 'Oldest date' }, { id: 'title', label: 'Title A–Z' }, { id: 'author', label: 'Author A–Z' } ];
+const ORDER = ['reading', 'want', 'paused', 'finished', 'dnf'];
+function BookRow({ b, onOpen }) {
+  const s = ST[b.status];
+  return html`<div class="brow" role="button" tabIndex="0" onClick=${() => onOpen(b)} onKeyDown=${e => { if (e.key === 'Enter') onOpen(b); }}>
+    <div class="bmain"><div class="bt">${b.title}</div><div class="ba">${b.author || '—'}</div></div>
+    <select class="statussel" aria-label=${'Status of ' + b.title} style=${'--c:' + s.color} value=${b.status}
+      onClick=${e => e.stopPropagation()} onKeyDown=${e => e.stopPropagation()}
+      onChange=${e => { const ns = e.target.value; Store.put(Object.assign({}, b, { status: ns, date: today() })); toast('Moved to ' + ST[ns].label); }}>
+      ${STATUSES.map(x => html`<option value=${x.id}>${x.label}</option>`)}
+    </select>
+    <div class="bdate num"><span>${dateLabel(b.status)}</span>${fmtDate(b.date)}</div>
   </div>`;
 }
-function ProgressModal({ book, onClose }) {
-  return html`<${Modal} onClose=${onClose} size="small" label="Update progress">
-    <div class="sheet-head"><h2>Update progress</h2><button class="icon-btn ghost" aria-label="Close" onClick=${onClose}>${I.x}</button></div>
-    <div class="sheet-body">
-      <div style="display:flex;gap:12px;align-items:center"><div style="width:48px"><${Cover} book=${book} /></div><div style="min-width:0"><b style="display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${book.title}</b><span class="muted" style="font-size:13px">${book.author}</span></div></div>
-      <${ProgressEditor} book=${book} onDone=${onClose} />
-    </div>
-  </${Modal}>`;
-}
-
-/* ---------- detail ---------- */
-function BookDetail({ id, onClose, onEdit }) {
-  const store = useStore();
-  const raw = store.books[id];
-  const book = raw && !raw.deleted ? cleanBook(raw) : null;
-  const [notes, setNotes] = useState(book ? book.notes : '');
-  const [savedAt, setSavedAt] = useState('');
-  const [tagText, setTagText] = useState('');
-  const [qText, setQText] = useState('');
-  const [qPage, setQPage] = useState('');
-  const notesTimer = useRef();
-  useEffect(() => { if (book) setNotes(book.notes || ''); }, [id]);
-  useEffect(() => () => clearTimeout(notesTimer.current), []);
-  if (!book) return null;
-
-  const patch = c => Store.patch(book.id, c);
-  const saveNotes = v => { clearTimeout(notesTimer.current); if ((Store.books[id] || {}).notes !== v) { patch({ notes: v }); setSavedAt('Saved'); } };
-  const onNotes = v => { setNotes(v); setSavedAt(''); clearTimeout(notesTimer.current); notesTimer.current = setTimeout(() => saveNotes(v), 900); };
-  const addTag = () => { const t = tagText.trim(); if (t) patch({ tags: [...new Set([...book.tags, t])] }); setTagText(''); };
-  const addQuote = () => { if (!qText.trim()) return; patch({ quotes: [{ id: uid(), text: qText.trim(), page: toInt(qPage), at: today() }, ...book.quotes] }); setQText(''); setQPage(''); toast('Quote saved'); };
-  const copy = async t => { try { await navigator.clipboard.writeText(t); toast('Copied'); } catch (e) { toast('Copy isn’t available here. Select the text to copy it.'); } };
-  const del = () => {
-    const copyB = Object.assign({}, book);
-    Store.remove(book.id); onClose();
-    toast('Removed “' + copyB.title + '”', { label: 'Undo', fn: () => Store.put(copyB) }, 7000);
-  };
-  const facts = [book.year ? (book.year < 0 ? Math.abs(book.year) + ' BC' : book.year) : '', book.pages ? fmtNum(book.pages) + ' pages' : '', (FORMATS.find(f => f.id === book.format) || {}).label].filter(Boolean);
-  const days = book.startDate && book.finishDate && book.status === 'finished' ? daysBetween(book.startDate, book.finishDate) + 1 : null;
-  const logRev = book.log.slice().reverse().slice(0, 8);
-
-  return html`<${Modal} onClose=${() => { saveNotes(notes); onClose(); }} kind="side" label=${book.title}>
-    <div class="sheet-head">
-      <h2></h2>
-      <button class="icon-btn ghost heart" aria-pressed=${book.favorite} aria-label=${book.favorite ? 'Remove from favorites' : 'Add to favorites'} onClick=${() => patch({ favorite: !book.favorite })}>${I.heart(book.favorite)}</button>
-      <button class="icon-btn ghost" aria-label="Edit details" onClick=${() => { saveNotes(notes); onEdit(book); }}>${I.edit}</button>
-      <button class="icon-btn ghost" aria-label="Close" onClick=${() => { saveNotes(notes); onClose(); }}>${I.x}</button>
-    </div>
-    <div class="sheet-body">
-      <div class="dhero">
-        <${Cover} book=${book} />
-        <div class="info">
-          <h1>${book.title}</h1>
-          ${book.author && html`<div class="by">${book.author}</div>`}
-          <div class="facts">${facts.map(x => html`<span>${x}</span>`)}</div>
-          ${book.status !== 'want' && html`<div style="display:flex;align-items:center;gap:10px;margin-top:12px"><${Stars} value=${book.rating} onChange=${v => patch({ rating: v })} />${book.rating > 0 && html`<span class="muted num" style="font-size:13px">${book.rating}</span>`}</div>`}
-        </div>
-      </div>
-      ${book.description && html`<p class="desc">${book.description}</p>`}
-
-      <div class="block">
-        <div class="lbl"><span class="eyebrow">Status</span></div>
-        <div class="statuspick" role="group" aria-label="Status">${STATUSES.map(s => html`<button type="button" style=${'--c:' + s.color} aria-pressed=${book.status === s.id} onClick=${() => { if (book.status !== s.id) { Store.put(withStatus(book, s.id)); if (s.id === 'finished') toast('Finished “' + book.title + '”. Nice work!'); } }}><i></i>${s.short}</button>`)}</div>
-      </div>
-
-      ${(book.status === 'reading' || book.status === 'paused') && html`<div class="block">
-        <div class="lbl"><span class="eyebrow">Progress</span></div>
-        <div class="panelbox"><${ProgressEditor} book=${book} /></div>
-      </div>`}
-
-      ${book.status !== 'want' && html`<div class="block">
-        <div class="lbl"><span class="eyebrow">Dates</span>${days != null && days > 0 && html`<span class="muted" style="font-size:13px">Read in ${days} ${plural(days, 'day')}</span>`}</div>
-        <div class="grid2">
-          <label class="field"><span>Started</span><input id="d-start" type="date" class="input" value=${book.startDate} onChange=${e => patch({ startDate: e.target.value })} /></label>
-          ${(book.status === 'finished' || book.status === 'dnf') && html`<label class="field"><span>${book.status === 'dnf' ? 'Stopped' : 'Finished'}</span><input id="d-finish" type="date" class="input" value=${book.finishDate} onChange=${e => patch({ finishDate: e.target.value })} /></label>`}
-        </div>
-      </div>`}
-
-      <div class="block">
-        <div class="lbl"><span class="eyebrow">Tags</span></div>
-        <div class="tags">
-          ${book.tags.map(t => html`<span class="tag" key=${t}>${t}<button type="button" aria-label=${'Remove ' + t} onClick=${() => patch({ tags: book.tags.filter(x => x !== t) })}>${I.x}</button></span>`)}
-          <input id="d-tag" class="tag-input" placeholder="Add tag…" value=${tagText} onInput=${e => setTagText(e.target.value)} onKeyDown=${e => { if (e.key === 'Enter' || e.key === ',') { e.preventDefault(); addTag(); } }} onBlur=${addTag} />
-        </div>
-      </div>
-
-      <div class="block">
-        <div class="lbl"><span class="eyebrow">Notes</span><span class="saved-note">${savedAt}</span></div>
-        <textarea id="d-notes" class="textarea" placeholder="What did you think? Ideas, characters, lessons…" value=${notes} onInput=${e => onNotes(e.target.value)} onBlur=${() => saveNotes(notes)}></textarea>
-      </div>
-
-      <div class="block">
-        <div class="lbl"><span class="eyebrow">Quotes${book.quotes.length ? ' · ' + book.quotes.length : ''}</span></div>
-        <div class="panelbox">
-          <textarea id="d-quote" class="textarea" style="min-height:76px" placeholder="Save a line you loved…" value=${qText} onInput=${e => setQText(e.target.value)}></textarea>
-          <div style="display:flex;gap:8px;align-items:center">
-            <input id="d-qpage" class="input num-input" inputmode="numeric" placeholder="Page" value=${qPage} onInput=${e => setQPage(e.target.value.replace(/\D/g, ''))} />
-            <span style="flex:1"></span>
-            <button type="button" class="btn sm primary" disabled=${!qText.trim()} onClick=${addQuote}>Save quote</button>
-          </div>
-        </div>
-        ${book.quotes.map(q => html`<div class="quote" key=${q.id}>${q.text}
-          <div class="qmeta"><span>${q.page ? 'Page ' + q.page + ' · ' : ''}${fmtDate(q.at)}</span>
-            <span class="acts"><button class="icon-btn ghost" style="width:30px;height:30px" aria-label="Copy quote" onClick=${() => copy(q.text + (book.author ? ' — ' + book.author + ', ' : ' — ') + book.title)}>${I.copy}</button><button class="icon-btn ghost" style="width:30px;height:30px" aria-label="Delete quote" onClick=${() => patch({ quotes: book.quotes.filter(x => x.id !== q.id) })}>${I.trash}</button></span>
-          </div></div>`)}
-      </div>
-
-      ${logRev.length > 0 && html`<div class="block">
-        <div class="lbl"><span class="eyebrow">Reading log</span></div>
-        <div class="loglist num">${logRev.map((l, i) => html`<div key=${l.d}><span>${fmtDate(l.d)}</span><span class="muted">${book.pages ? 'page ' + l.p : l.p + '%'}</span></div>`)}</div>
-      </div>`}
-
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;border-top:1px solid var(--line);padding-top:16px">
-        <span class="muted" style="font-size:12.5px">Added ${fmtDate((book.addedAt || '').slice(0, 10))}</span>
-        <${ConfirmButton} label="Delete book" confirmLabel="Tap again to delete" onConfirm=${del} cls="btn sm danger" />
-      </div>
-    </div>
-  </${Modal}>`;
-}
-
-/* ---------- library ---------- */
-function LibraryView({ books, query, setQuery, prefs, setPref, openBook, openProgress, openAdd, loadExamples, goStats }) {
+function LibraryView({ books, query, setQuery, prefs, setPref, openBook, openAdd, loadExamples, goStats }) {
   const yr = thisYear();
-  const reading = books.filter(b => b.status === 'reading').sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
-  const finishedYear = books.filter(b => b.status === 'finished' && (b.finishDate || '').startsWith(String(yr))).length;
-  const goal = (Store.settings.goals || {})[yr];
   const counts = useMemo(() => { const c = { all: books.length }; STATUSES.forEach(s => c[s.id] = 0); books.forEach(b => c[b.status]++); return c; }, [books]);
-  const allTags = useMemo(() => { const m = {}; books.forEach(b => b.tags.forEach(t => m[t] = (m[t] || 0) + 1)); return Object.entries(m).sort((a, b) => b[1] - a[1]).map(x => x[0]); }, [books]);
-
+  const finishedYear = books.filter(b => b.status === 'finished' && b.date.startsWith(String(yr))).length;
   const nq = norm(query);
-  let shown = books.filter(b => {
-    if (prefs.status !== 'all' && b.status !== prefs.status) return false;
-    if (prefs.tag && !b.tags.includes(prefs.tag)) return false;
-    if (prefs.fav && !b.favorite) return false;
-    if (nq) {
-      const hay = norm([b.title, b.author, b.tags.join(' '), b.notes, b.quotes.map(q => q.text).join(' ')].join(' '));
-      if (!nq.split(' ').every(t => hay.includes(t))) return false;
-    }
-    return true;
-  });
-  const cmp = {
-    updated: (a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''),
-    added: (a, b) => (b.addedAt || '').localeCompare(a.addedAt || ''),
-    title: (a, b) => a.title.localeCompare(b.title),
-    author: (a, b) => (a.author.split(' ').pop() || '').localeCompare(b.author.split(' ').pop() || '') || a.title.localeCompare(b.title),
-    rating: (a, b) => b.rating - a.rating || a.title.localeCompare(b.title),
-    finished: (a, b) => (b.finishDate || '').localeCompare(a.finishDate || ''),
-    progress: (a, b) => pct(b) - pct(a),
-  }[prefs.sort] || (() => 0);
-  shown = shown.slice().sort(cmp);
-  const filtered = nq || prefs.status !== 'all' || prefs.tag || prefs.fav;
-  const hasExamples = books.some(b => b.tags.includes('example'));
+  const shown = books.filter(b => (prefs.status === 'all' || b.status === prefs.status) && (!nq || nq.split(' ').every(t => norm(b.title + ' ' + b.author).includes(t))));
+  const cmp = { date: (a, b) => b.date.localeCompare(a.date) || (b.updatedAt || '').localeCompare(a.updatedAt || ''), old: (a, b) => a.date.localeCompare(b.date), title: (a, b) => a.title.localeCompare(b.title), author: (a, b) => a.author.localeCompare(b.author) || a.title.localeCompare(b.title) }[prefs.sort] || ((a, b) => b.date.localeCompare(a.date));
+  const sorted = shown.slice().sort(cmp);
+  const grouped = prefs.status === 'all' && !nq;
+  const hasExamples = books.some(b => b.id.startsWith('ex-'));
 
-  if (!books.length) {
-    return html`<div>
-      <div class="summary"><div><h1>Your shelf is ready</h1><p>Track what you’re reading, what you’ve finished and what’s next.</p></div></div>
-      <div class="empty">
-        <div class="stack-art" aria-hidden="true">${[58, 70, 48, 64, 54].map((hgt, i) => html`<i style=${'height:' + hgt + 'px;background:' + PALETTE[[0, 1, 2, 3, 4][i]]}></i>`)}</div>
-        <h2>Add your first book</h2>
-        <p>Type a title and pick it from the suggestions. Author, page count and genre fill in for you.</p>
-        <div class="actions">
-          <button class="btn primary" onClick=${() => openAdd()}>${I.plus} Add a book</button>
-          <button class="btn" onClick=${loadExamples}>Show me with example books</button>
-        </div>
-        <p style="font-size:13px">Have a Goodreads export? Import it from <a href="#stats" onClick=${goStats} style="color:var(--accent)">Stats → Your data</a>.</p>
+  if (!books.length) return html`<div>
+    <div class="summary"><div><h1>Your shelf is ready</h1><p>Keep a list of what you’re reading, what you’ve finished and what’s next.</p></div></div>
+    <div class="empty">
+      <h2>Add your first book</h2>
+      <p>Type a title and pick it from the suggestions. The author fills in for you.</p>
+      <div class="actions">
+        <button class="btn primary" onClick=${() => openAdd()}>${I.plus} Add a book</button>
+        <button class="btn" onClick=${loadExamples}>Show me with example books</button>
       </div>
-    </div>`;
-  }
+      <p style="font-size:13px">Have a Goodreads export? Import it from <a href="#stats" onClick=${goStats} style="color:var(--accent)">Stats → Your data</a>.</p>
+    </div>
+  </div>`;
 
   return html`<div>
     <div class="summary">
       <div>
-        <h1>${reading.length ? 'Reading ' + reading.length + ' ' + plural(reading.length, 'book') + ' right now' : 'Pick your next book'}</h1>
+        <h1>${counts.reading ? 'Reading ' + counts.reading + ' ' + plural(counts.reading, 'book') : 'Pick your next book'}</h1>
         <p>${fmtNum(books.length)} ${plural(books.length, 'book')} on your shelf · ${finishedYear} finished in ${yr}</p>
       </div>
-      <a class="goalchip" href="#stats" onClick=${goStats} style="text-decoration:none;color:inherit">
-        <${GoalRing} done=${finishedYear} goal=${goal} size=${44} />
-        <div><b class="num">${goal ? finishedYear + ' / ' + goal : finishedYear}</b><span>${goal ? yr + ' reading goal' : 'Set a ' + yr + ' goal'}</span></div>
-      </a>
     </div>
-    ${hasExamples && html`<div class="banner" style="margin-top:16px"><p>You’re looking at example books. Remove them whenever you’re ready to start your own shelf.</p><button class="btn sm" onClick=${() => { books.filter(b => b.tags.includes('example')).forEach(b => Store.remove(b.id)); toast('Example books removed'); }}>Remove examples</button></div>`}
-
-    ${reading.length > 0 && !filtered && html`<section class="section">
-      <div class="section-head"><h2>Reading now</h2></div>
-      <div class="reading-row">
-        ${reading.map(b => html`<div class="rcard" key=${b.id}>
-          <button class="titlebtn" style="width:76px;flex:none" aria-label=${'Open ' + b.title} onClick=${() => openBook(b.id)}><${Cover} book=${b} /></button>
-          <div class="body">
-            <button class="titlebtn" onClick=${() => openBook(b.id)}><h3>${b.title}</h3><div class="meta">${b.author}</div></button>
-            <div class="prog">
-              <div class="progline"><span><b class="num">${pct(b)}%</b>${b.pages ? html` · page ${b.progress} of ${b.pages}` : ''}</span></div>
-              <div class="bar"><i style=${'width:' + pct(b) + '%'}></i></div>
-              <div><button class="btn sm" onClick=${() => openProgress(b.id)}>Update progress</button></div>
-            </div>
-          </div>
-        </div>`)}
-      </div>
-    </section>`}
-
+    ${hasExamples && html`<div class="banner" style="margin-top:16px"><p>These are example books. Remove them when you’re ready to start your own list.</p><button class="btn sm" onClick=${() => { books.filter(b => b.id.startsWith('ex-')).forEach(b => Store.remove(b.id)); toast('Example books removed'); }}>Remove examples</button></div>`}
     <section class="section">
-      <div class="section-head"><h2>${filtered ? 'Results' : 'Library'}</h2><span class="resultcount num">${shown.length} ${plural(shown.length, 'book')}</span></div>
       <div class="chips" role="group" aria-label="Filter by status">
         <button class="chip" aria-pressed=${prefs.status === 'all'} onClick=${() => setPref('status', 'all')}>All <span class="count num">${counts.all}</span></button>
         ${STATUSES.map(s => html`<button class="chip" aria-pressed=${prefs.status === s.id} onClick=${() => setPref('status', s.id)}><span class="dot" style=${'background:' + s.color}></span>${s.label} <span class="count num">${counts[s.id]}</span></button>`)}
       </div>
       <div class="toolbar">
-        <select id="sort" class="select" aria-label="Sort" value=${prefs.sort} onChange=${e => setPref('sort', e.target.value)}>${SORTS.map(s => html`<option value=${s.id}>${s.label}</option>`)}</select>
-        ${allTags.length > 0 && html`<select id="tagfilter" class="select" aria-label="Filter by tag" value=${prefs.tag} onChange=${e => setPref('tag', e.target.value)}><option value="">All tags</option>${allTags.map(t => html`<option value=${t}>${t}</option>`)}</select>`}
-        <button class="chip" aria-pressed=${!!prefs.fav} onClick=${() => setPref('fav', !prefs.fav)} style="height:34px">${I.heart(prefs.fav)} Favorites</button>
+        <select id="sort" class="select" aria-label="Sort" value=${prefs.sort} onChange=${e => setPref('sort', e.target.value)}>${SORTS2.map(s => html`<option value=${s.id}>${s.label}</option>`)}</select>
         <span class="spacer"></span>
-        <div class="seg" role="group" aria-label="View">
-          <button aria-pressed=${prefs.view === 'grid'} onClick=${() => setPref('view', 'grid')} aria-label="Cover view">${I.grid}</button>
-          <button aria-pressed=${prefs.view === 'list'} onClick=${() => setPref('view', 'list')} aria-label="List view">${I.list}</button>
-        </div>
+        <span class="resultcount num">${sorted.length} ${plural(sorted.length, 'book')}</span>
       </div>
-
-      ${shown.length === 0 ? html`<div class="empty">
+      ${sorted.length === 0 ? html`<div class="empty">
         <h2>No books match</h2>
-        <p>${query ? 'Nothing on your shelf matches “' + query + '”.' : 'Try a different filter.'}</p>
+        <p>${query ? 'Nothing on your shelf matches “' + query + '”.' : 'No books with this status yet.'}</p>
         <div class="actions">
           ${query && html`<button class="btn primary" onClick=${() => openAdd({ title: query })}>${I.plus} Add “${query.slice(0, 40)}”</button>`}
-          <button class="btn" onClick=${() => { setQuery(''); setPref('status', 'all'); setPref('tag', ''); setPref('fav', false); }}>Clear filters</button>
+          <button class="btn" onClick=${() => { setQuery(''); setPref('status', 'all'); }}>Show all books</button>
         </div>
-      </div>` : prefs.view === 'grid' ? html`<div class="grid">
-        ${shown.map(b => html`<button class="card" key=${b.id} onClick=${() => openBook(b.id)}>
-          <div style="position:relative">
-            <${Cover} book=${b} />
-            ${b.favorite && html`<span class="badge">${I.heart(true)}</span>`}
-            ${(b.status === 'reading' || b.status === 'paused') && html`<span class="minibar"><i style=${'width:' + pct(b) + '%'}></i></span>`}
-          </div>
-          <div>
-            <div class="ct">${b.title}</div>
-            <div class="ca">${b.author}</div>
-            <div class="cmeta">${b.rating > 0 ? html`<${Stars} value=${b.rating} size="small" />` : html`<${StatusPill} status=${b.status} />`}</div>
-          </div>
-        </button>`)}
-      </div>` : html`<div class="list">
-        ${shown.map(b => html`<button class="row" key=${b.id} onClick=${() => openBook(b.id)}>
-          <${Cover} book=${b} cls="tiny" />
-          <div style="min-width:0"><div class="rt">${b.title}</div><div class="ra">${b.author}${b.status === 'reading' ? ' · ' + pct(b) + '%' : ''}</div></div>
-          <div><${StatusPill} status=${b.status} /></div>
-          <div class="hide-sm">${b.rating > 0 ? html`<${Stars} value=${b.rating} size="small" />` : html`<span class="rc">—</span>`}</div>
-          <div class="rc hide-sm num">${b.finishDate ? fmtDate(b.finishDate) : b.pages ? fmtNum(b.pages) + ' p' : ''}</div>
-        </button>`)}
-      </div>`}
+      </div>` : grouped ? ORDER.filter(st => counts[st]).map(st => html`<div class="group" key=${st}>
+          <div class="group-head"><span class="dot" style=${'background:' + ST[st].color}></span><h2>${ST[st].label}</h2><span class="count num">${counts[st]}</span></div>
+          <div class="blist">${sorted.filter(b => b.status === st).map(b => html`<${BookRow} key=${b.id} b=${b} onOpen=${openBook} />`)}</div>
+        </div>`)
+        : html`<div class="blist" style="margin-top:16px">${sorted.map(b => html`<${BookRow} key=${b.id} b=${b} onOpen=${openBook} />`)}</div>`}
     </section>
   </div>`;
 }
 
 /* ---------- stats ---------- */
-function niceMax(v) { if (v <= 4) return 4; const p = Math.pow(10, Math.floor(Math.log10(v))); const n = v / p; return (n <= 2 ? 2 : n <= 5 ? 5 : 10) * p / (n <= 2 ? 1 : 1); }
-function BarChart({ data, fmt = v => v, highlight }) {
+function niceMax(v) { if (v <= 4) return 4; const p = Math.pow(10, Math.floor(Math.log10(v))); const n = v / p; return (n <= 2 ? 2 : n <= 5 ? 5 : 10) * p; }
+function BarChart({ data, highlight }) {
   const max = niceMax(Math.max(1, ...data.map(d => d.value)));
   return html`<div class="chart">
-    <div class="yaxis num"><span>${fmt(max)}</span><span>${fmt(max / 2)}</span><span>0</span></div>
-    <div class="plot">${data.map((d, i) => html`<div class="col" key=${d.label} title=${d.label + ': ' + fmtNum(d.value)}>
-      ${d.value > 0 && html`<span class="vl num">${fmt(d.value)}</span>`}
-      <div class=${'b' + (highlight != null && highlight !== i ? ' dim' : '')} style=${'height:' + (d.value / max * 100) + '%'}></div>
+    <div class="yaxis num"><span>${max}</span><span>${max / 2}</span><span>0</span></div>
+    <div class="plot">${data.map((d, i) => html`<div class="col" key=${d.label} title=${d.label + ': ' + d.value}>
+      ${d.value > 0 && html`<span class="vl num">${d.value}</span>`}
+      <div class=${'b' + (highlight != null && highlight >= 0 && highlight !== i ? ' dim' : '')} style=${'height:' + (d.value / max * 100) + '%'}></div>
     </div>`)}</div>
     <div class="xaxis">${data.map(d => html`<span key=${d.label}>${d.label}</span>`)}</div>
   </div>`;
 }
-const compact = v => v >= 10000 ? Math.round(v / 1000) + 'k' : v >= 1000 ? (v / 1000).toFixed(1).replace(/\.0$/, '') + 'k' : String(Math.round(v));
-
-function StatsView({ books, openBook, dataTools }) {
+function StatsView({ books, dataTools }) {
   const yrNow = thisYear();
-  const years = useMemo(() => {
-    const s = new Set([yrNow]);
-    books.forEach(b => { if (b.finishDate) s.add(+b.finishDate.slice(0, 4)); pageEvents(b).forEach(e => s.add(+e.d.slice(0, 4))); });
-    return [...s].filter(Boolean).sort((a, b) => b - a);
-  }, [books]);
+  const finishedAll = books.filter(b => b.status === 'finished');
+  const years = useMemo(() => [...new Set([yrNow, ...finishedAll.map(b => +b.date.slice(0, 4))])].filter(Boolean).sort((a, b) => b - a), [books]);
   const [year, setYear] = useState(yrNow);
-  const [mode, setMode] = useState('books');
   const [goalDraft, setGoalDraft] = useState('');
   const goal = (Store.settings.goals || {})[year] || 0;
-  const Y = String(year);
-
-  const finished = books.filter(b => b.status === 'finished' && (b.finishDate || '').startsWith(Y));
-  const events = books.flatMap(b => pageEvents(b).map(e => Object.assign({ b }, e)));
-  const evY = events.filter(e => e.d.startsWith(Y));
-  const pagesY = evY.reduce((s, e) => s + e.n, 0);
-  const byMonthBooks = MONTHS.map((m, i) => ({ label: m, value: finished.filter(b => +b.finishDate.slice(5, 7) === i + 1).length }));
-  const byMonthPages = MONTHS.map((m, i) => ({ label: m, value: evY.filter(e => +e.d.slice(5, 7) === i + 1).reduce((s, e) => s + e.n, 0) }));
-  const rated = finished.filter(b => b.rating > 0);
-  const avgRating = rated.length ? rated.reduce((s, b) => s + b.rating, 0) / rated.length : 0;
-  const elapsed = year === yrNow ? Math.max(1, Math.ceil((new Date() - new Date(year, 0, 1)) / 86400000)) : (year % 4 === 0 ? 366 : 365);
-  const perYear = useMemo(() => {
-    const m = {}; books.forEach(b => { if (b.status === 'finished' && b.finishDate) { const y = +b.finishDate.slice(0, 4); m[y] = (m[y] || 0) + 1; } });
-    const ys = Object.keys(m).map(Number); const lo = Math.max(Math.min(yrNow, ...ys), yrNow - 7);
-    const out = []; for (let y = lo; y <= yrNow; y++) out.push({ label: String(y), value: m[y] || 0 }); return out;
-  }, [books]);
+  const finished = finishedAll.filter(b => b.date.startsWith(String(year)));
+  const byMonth = MONTHS.map((m, i) => ({ label: m, value: finished.filter(b => +b.date.slice(5, 7) === i + 1).length }));
+  const perYear = (() => { const m = {}; finishedAll.forEach(b => { const y = +b.date.slice(0, 4); m[y] = (m[y] || 0) + 1; }); const lo = Math.max(Math.min(yrNow, ...Object.keys(m).map(Number)), yrNow - 7); const out = []; for (let y = lo; y <= yrNow; y++) out.push({ label: String(y), value: m[y] || 0 }); return out; })();
   const statusCounts = STATUSES.map(s => ({ s, n: books.filter(b => b.status === s.id).length }));
-  const topAuthors = useMemo(() => { const m = {}; books.filter(b => b.status === 'finished' && b.author).forEach(b => m[b.author] = (m[b.author] || 0) + 1); return Object.entries(m).sort((a, b) => b[1] - a[1]).slice(0, 5); }, [books]);
-  const topTags = useMemo(() => { const m = {}; books.forEach(b => b.tags.filter(t => t !== 'example').forEach(t => m[t] = (m[t] || 0) + 1)); return Object.entries(m).sort((a, b) => b[1] - a[1]).slice(0, 6); }, [books]);
-  const ratingDist = [5, 4, 3, 2, 1].map(r => ({ r, n: books.filter(b => b.rating > 0 && Math.ceil(b.rating) === r).length }));
-  const maxRD = Math.max(1, ...ratingDist.map(x => x.n));
-  // streak
-  const days = new Set(events.map(e => e.d));
-  let streak = 0; { const d = new Date(); if (!days.has(today())) d.setDate(d.getDate() - 1); while (days.has(d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()))) { streak++; d.setDate(d.getDate() - 1); } }
-  const withDur = finished.filter(b => b.startDate && b.finishDate).map(b => ({ b, d: daysBetween(b.startDate, b.finishDate) + 1 })).filter(x => x.d > 0);
-  const longest = finished.filter(b => b.pages).sort((a, b) => b.pages - a.pages)[0];
-  const shortest = finished.filter(b => b.pages).sort((a, b) => a.pages - b.pages)[0];
-  const fastest = withDur.slice().sort((a, b) => a.d - b.d)[0];
-  const topRated = finished.filter(b => b.rating > 0).sort((a, b) => b.rating - a.rating || (b.finishDate || '').localeCompare(a.finishDate || ''))[0];
-  const avgDays = withDur.length ? Math.round(withDur.reduce((s, x) => s + x.d, 0) / withDur.length) : null;
-  const pace = goal && year === yrNow ? (() => { const expected = goal * elapsed / (year % 4 === 0 ? 366 : 365); const diff = finished.length - expected; return diff >= 0.5 ? Math.floor(diff) + ' ahead of schedule' : diff <= -0.5 ? Math.ceil(-diff) + ' behind schedule' : 'right on schedule'; })() : '';
-
+  const topAuthors = (() => { const m = {}; finishedAll.filter(b => b.author).forEach(b => m[b.author] = (m[b.author] || 0) + 1); return Object.entries(m).sort((a, b) => b[1] - a[1]).slice(0, 5); })();
+  const elapsed = year === yrNow ? Math.max(1, Math.ceil((new Date() - new Date(year, 0, 1)) / 86400000)) : 365;
+  const pace = goal && year === yrNow ? (() => { const diff = finished.length - goal * elapsed / 365; return diff >= 0.5 ? Math.floor(diff) + ' ahead of schedule' : diff <= -0.5 ? Math.ceil(-diff) + ' behind schedule' : 'right on schedule'; })() : '';
   const saveGoal = () => { const n = toInt(goalDraft); Store.setGoal(year, n > 0 ? n : 0); setGoalDraft(''); toast(n > 0 ? 'Goal set: ' + n + ' books in ' + year : 'Goal cleared'); };
-
   return html`<div>
     <div class="summary">
-      <div><h1>Your reading in ${year}</h1><p>${finished.length ? 'You finished ' + finished.length + ' ' + plural(finished.length, 'book') + ' and read ' + fmtNum(pagesY) + ' pages.' : year === yrNow ? 'Finish a book and it will show up here.' : 'No finished books recorded for this year.'}</p></div>
+      <div><h1>Your reading in ${year}</h1><p>${finished.length ? 'You finished ' + finished.length + ' ' + plural(finished.length, 'book') + '.' : year === yrNow ? 'Mark a book as finished and it shows up here.' : 'No finished books recorded for this year.'}</p></div>
       ${years.length > 1 && html`<div class="years" role="group" aria-label="Year">${years.map(y => html`<button class="chip" aria-pressed=${y === year} onClick=${() => setYear(y)}>${y}</button>`)}</div>`}
     </div>
-
     <div class="tiles">
       <div class="tile goal-tile">
         <${GoalRing} done=${finished.length} goal=${goal} />
         <div style="min-width:0;display:grid;gap:4px">
           <span class="k">Reading goal</span>
-          ${goal ? html`<span class="v num" style="font-size:24px">${finished.length}<small> / ${goal}</small></span>` : html`<span class="sub">Pick a number of books for ${year}.</span>`}
+          ${goal ? html`<span class="v num" style="font-size:24px">${finished.length}<small> / ${goal}</small></span>` : html`<span class="sub">How many books in ${year}?</span>`}
           ${pace && html`<span class="sub">${pace}</span>`}
           <span class="goal-edit"><input id="goal" class="input num" inputmode="numeric" placeholder=${goal || '24'} value=${goalDraft} onInput=${e => setGoalDraft(e.target.value.replace(/\D/g, ''))} onKeyDown=${e => { if (e.key === 'Enter') saveGoal(); }} aria-label="Yearly goal" /><button class="btn sm" disabled=${!goalDraft} onClick=${saveGoal}>${goal ? 'Change' : 'Set'}</button></span>
         </div>
       </div>
-      <div class="tile"><span class="k">Books finished</span><span class="v num">${finished.length}</span><span class="sub">${year === yrNow && finished.length ? 'about one every ' + Math.max(1, Math.round(elapsed / finished.length)) + ' days' : finished.length ? fmtNum(finished.reduce((s, b) => s + (b.pages || 0), 0)) + ' pages in finished books' : '—'}</span></div>
-      <div class="tile"><span class="k">Pages read</span><span class="v num">${fmtNum(pagesY)}</span><span class="sub">${pagesY ? Math.round(pagesY / elapsed) + ' pages a day on average' : 'Log progress to track pages'}</span></div>
-      <div class="tile"><span class="k">${streak > 0 ? 'Reading streak' : 'Average rating'}</span>${streak > 0 ? html`<span class="v num">${streak}<small> ${plural(streak, 'day')}</small></span><span class="sub">days in a row with progress logged</span>` : html`<span class="v num">${avgRating ? avgRating.toFixed(1) : '—'}<small>${avgRating ? ' / 5' : ''}</small></span><span class="sub">${rated.length ? 'across ' + rated.length + ' rated ' + plural(rated.length, 'book') : 'Rate books to see this'}</span>`}</div>
+      <div class="tile"><span class="k">Finished in ${year}</span><span class="v num">${finished.length}</span><span class="sub">${finished.length && year === yrNow ? 'about one every ' + Math.max(1, Math.round(elapsed / finished.length)) + ' days' : finishedAll.length + ' finished all time'}</span></div>
+      <div class="tile"><span class="k">Reading now</span><span class="v num">${statusCounts[0].n}</span><span class="sub">${statusCounts[3].n ? statusCounts[3].n + ' paused' : ' '}</span></div>
+      <div class="tile"><span class="k">Want to read</span><span class="v num">${statusCounts[1].n}</span><span class="sub">books on your list</span></div>
     </div>
-
     <div class="cards2">
-      <div class="panel">
-        <div class="ph"><h3>${mode === 'books' ? 'Books finished' : 'Pages read'} by month</h3>
-          <div class="seg"><button aria-pressed=${mode === 'books'} onClick=${() => setMode('books')}>Books</button><button aria-pressed=${mode === 'pages'} onClick=${() => setMode('pages')}>Pages</button></div>
-        </div>
-        <${BarChart} data=${mode === 'books' ? byMonthBooks : byMonthPages} fmt=${compact} />
-      </div>
-      <div class="panel">
-        <div class="ph"><h3>Books finished per year</h3></div>
-        <${BarChart} data=${perYear.map(d => Object.assign({}, d, { label: perYear.length > 6 ? "'" + d.label.slice(2) : d.label }))} fmt=${compact} highlight=${perYear.findIndex(d => +d.label === year)} />
-      </div>
+      <div class="panel"><div class="ph"><h3>Finished by month</h3></div><${BarChart} data=${byMonth} /></div>
+      <div class="panel"><div class="ph"><h3>Finished per year</h3></div><${BarChart} data=${perYear.map(d => Object.assign({}, d, { label: perYear.length > 6 ? "'" + d.label.slice(2) : d.label }))} highlight=${perYear.findIndex(d => +d.label === year)} /></div>
       <div class="panel">
         <div class="ph"><h3>Your whole shelf</h3><span class="muted num" style="font-size:13px">${books.length} ${plural(books.length, 'book')}</span></div>
         <div class="stackbar" role="img" aria-label="Books by status">${statusCounts.filter(x => x.n).map(x => html`<i style=${'flex:' + x.n + ';background:' + x.s.color}></i>`)}</div>
         <div class="legend">${statusCounts.map(x => html`<div><i style=${'background:' + x.s.color}></i>${x.s.label}<b class="num">${x.n}</b></div>`)}</div>
       </div>
       <div class="panel">
-        <div class="ph"><h3>Highlights of ${year}</h3></div>
-        ${finished.length === 0 ? html`<p class="muted" style="margin:0">Your longest book, fastest read and favorite will show up here once you finish books this year.</p>` : html`<div class="highlights">
-          ${topRated && html`<button class="hl hlbtn" onClick=${() => openBook(topRated.id)}><${Cover} book=${topRated} cls="tiny" /><div class="txt"><div class="k">Top rated</div><div class="t">${topRated.title}</div></div><${Stars} value=${topRated.rating} size="small" /></button>`}
-          ${longest && html`<button class="hl hlbtn" onClick=${() => openBook(longest.id)}><${Cover} book=${longest} cls="tiny" /><div class="txt"><div class="k">Longest book</div><div class="t">${longest.title}</div></div><span class="v num">${fmtNum(longest.pages)} p</span></button>`}
-          ${fastest && html`<button class="hl hlbtn" onClick=${() => openBook(fastest.b.id)}><${Cover} book=${fastest.b} cls="tiny" /><div class="txt"><div class="k">Fastest read</div><div class="t">${fastest.b.title}</div></div><span class="v num">${fastest.d} ${plural(fastest.d, 'day')}</span></button>`}
-          ${shortest && shortest !== longest && html`<button class="hl hlbtn" onClick=${() => openBook(shortest.id)}><${Cover} book=${shortest} cls="tiny" /><div class="txt"><div class="k">Shortest book</div><div class="t">${shortest.title}</div></div><span class="v num">${fmtNum(shortest.pages)} p</span></button>`}
-          ${avgDays && html`<div class="hl"><div class="txt"><div class="k">Average time per book</div><div class="t num">${avgDays} ${plural(avgDays, 'day')}</div></div></div>`}
-        </div>`}
-      </div>
-      <div class="panel">
         <div class="ph"><h3>Most-read authors</h3><span class="muted" style="font-size:13px">all time</span></div>
         ${topAuthors.length ? html`<div class="hbars">${topAuthors.map(([a, n]) => html`<div class="hbar"><span class="n">${a}</span><span class="c num">${n}</span><div class="bar"><i style=${'width:' + (n / topAuthors[0][1] * 100) + '%'}></i></div></div>`)}</div>` : html`<p class="muted" style="margin:0">Finish a few books to see your favorite authors.</p>`}
       </div>
-      <div class="panel">
-        <div class="ph"><h3>Ratings and tags</h3><span class="muted" style="font-size:13px">all time</span></div>
-        <div class="ratingdist">${ratingDist.map(x => html`<div class="rr"><span class="num">${x.r}★</span><div class="bar"><i style=${'width:' + (x.n / maxRD * 100) + '%'}></i></div><span class="num">${x.n}</span></div>`)}</div>
-        ${topTags.length > 0 && html`<div class="tags" style="margin-top:16px">${topTags.map(([t, n]) => html`<span class="tag" style="padding-right:11px">${t} <span class="muted num">${n}</span></span>`)}</div>`}
-      </div>
     </div>
-
     ${dataTools}
   </div>`;
 }
@@ -1208,18 +725,9 @@ function fromGoodreads(rows) {
   return rows.slice(1).map(r => {
     const shelf = g(r, 'Exclusive Shelf');
     const status = shelf === 'read' ? 'finished' : shelf === 'currently-reading' ? 'reading' : shelf === 'to-read' ? 'want' : /did-?not|dnf|abandon/i.test(shelf) ? 'dnf' : /pause|hold/i.test(shelf) ? 'paused' : 'want';
-    const pages = toInt(g(r, 'Number of Pages'));
     const fin = d(g(r, 'Date Read'));
     const added = d(g(r, 'Date Added'));
-    const shelves = g(r, 'Bookshelves').split(',').map(s => s.trim()).filter(s => s && !['read', 'to-read', 'currently-reading', shelf].includes(s));
-    return {
-      title: g(r, 'Title'), author: g(r, 'Author'), pages, year: toInt(g(r, 'Original Publication Year')) || toInt(g(r, 'Year Published')),
-      isbn: g(r, 'ISBN13').replace(/[^\dX]/gi, ''), status, rating: toInt(g(r, 'My Rating')) || 0,
-      finishDate: status === 'finished' ? (fin || added) : '', startDate: status === 'finished' ? (fin || added) : status === 'reading' ? today() : '',
-      progress: status === 'finished' ? pages || 0 : 0, log: status === 'finished' && pages && (fin || added) ? [{ d: fin || added, p: pages }] : [],
-      notes: g(r, 'My Review').replace(/<br\s*\/?>/gi, '\n'), tags: shelves, addedAt: added ? added + 'T12:00:00.000Z' : undefined,
-      format: /kindle|ebook/i.test(g(r, 'Binding')) ? 'ebook' : /audio/i.test(g(r, 'Binding')) ? 'audio' : 'paper',
-    };
+    return { title: g(r, 'Title'), author: g(r, 'Author'), status, date: (status === 'finished' ? fin : '') || added || today(), addedAt: added ? added + 'T12:00:00.000Z' : undefined };
   }).filter(b => b.title);
 }
 function DataTools({ books }) {
@@ -1237,8 +745,8 @@ function DataTools({ books }) {
   };
   const exportJSON = () => save('shelfmark-backup-' + today() + '.json', JSON.stringify({ app: 'shelfmark', version: 1, exportedAt: new Date().toISOString(), settings: Store.settings, books }, null, 2));
   const exportCSV = () => {
-    const head = ['Title', 'Author', 'Status', 'Pages', 'Current page', 'Rating', 'Started', 'Finished', 'Published', 'Format', 'Tags', 'Favorite', 'Notes', 'Quotes'];
-    const rows = books.map(b => [b.title, b.author, ST[b.status].label, b.pages || '', b.progress || '', b.rating || '', b.startDate, b.finishDate, b.year || '', (FORMATS.find(f => f.id === b.format) || {}).label, b.tags.join('; '), b.favorite ? 'yes' : '', b.notes, b.quotes.map(q => q.text + (q.page ? ' (p. ' + q.page + ')' : '')).join(' | ')]);
+    const head = ['Title', 'Author', 'Status', 'Date'];
+    const rows = books.map(b => [b.title, b.author, ST[b.status].label, b.date]);
     save('shelfmark-' + today() + '.csv', [head, ...rows].map(r => r.map(csvCell).join(',')).join('\n'));
   };
   const onImport = async e => {
@@ -1254,7 +762,7 @@ function DataTools({ books }) {
       } else {
         const rows = parseCSV(text);
         if (!rows.length || !rows[0].includes('Title')) throw new Error('csv');
-        list = rows[0].includes('Exclusive Shelf') ? fromGoodreads(rows) : rows.slice(1).map(r => { const o = {}; rows[0].forEach((h, i) => o[h] = r[i]); const st = STATUSES.find(s => s.label === o.Status); return { title: o.Title, author: o.Author, status: st ? st.id : 'want', pages: o.Pages, progress: o['Current page'], rating: o.Rating, startDate: o.Started, finishDate: o.Finished, year: o.Published, tags: (o.Tags || '').split(';').map(s => s.trim()).filter(Boolean), favorite: o.Favorite === 'yes', notes: o.Notes }; });
+        list = rows[0].includes('Exclusive Shelf') ? fromGoodreads(rows) : rows.slice(1).map(r => { const o = {}; rows[0].forEach((h, i) => o[h] = r[i]); const st = STATUSES.find(s => s.label === o.Status); return { title: o.Title, author: o.Author, status: st ? st.id : 'want', date: o.Date || o.Finished || o.Started }; });
       }
       const existing = new Map(books.map(b => [norm(b.title) + '|' + norm(b.author), b.id]));
       const fresh = list.filter(b => b && b.title).filter(b => !existing.has(norm(b.title) + '|' + norm(b.author)) || (b.id && Store.books[b.id]));
@@ -1292,20 +800,14 @@ function DataTools({ books }) {
 /* ---------- examples ---------- */
 function exampleBooks() {
   const t = new Date(); const ds = n => { const d = new Date(t); d.setDate(d.getDate() - n); return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()); };
-  const ex = { tags: ['example'] };
   return [
-    Object.assign({ title: 'Project Hail Mary', author: 'Andy Weir', pages: 476, year: 2021, status: 'reading', progress: 212, startDate: ds(9), log: [{ d: ds(8), p: 60 }, { d: ds(5), p: 141 }, { d: ds(1), p: 212 }], coverColor: 7 }, ex, { tags: ['example', 'Science fiction'] }),
-    Object.assign({ title: 'Atomic Habits', author: 'James Clear', pages: 320, year: 2018, status: 'reading', progress: 96, startDate: ds(20), log: [{ d: ds(15), p: 40 }, { d: ds(3), p: 96 }] }, { tags: ['example', 'Self-help'] }),
-    Object.assign({ title: 'The Master and Margarita', author: 'Mikhail Bulgakov', pages: 384, year: 1967, status: 'finished', rating: 5, startDate: ds(62), finishDate: ds(40), log: [{ d: ds(40), p: 384 }], favorite: true, quotes: [{ text: 'Manuscripts don’t burn.', page: 287 }] }, { tags: ['example', 'Classic'] }),
-    Object.assign({ title: 'O‘tkan kunlar', author: 'Abdulla Qodiriy', pages: 400, year: 1926, status: 'finished', rating: 4.5, startDate: ds(110), finishDate: ds(85), log: [{ d: ds(85), p: 400 }] }, { tags: ['example', 'Uzbek classic'] }),
-    Object.assign({ title: 'Dune', author: 'Frank Herbert', pages: 658, year: 1965, status: 'paused', progress: 230, startDate: ds(140), log: [{ d: ds(130), p: 230 }] }, { tags: ['example', 'Science fiction'] }),
-    Object.assign({ title: 'The Brothers Karamazov', author: 'Fyodor Dostoevsky', pages: 796, year: 1880, status: 'want' }, { tags: ['example', 'Classic'] }),
-    Object.assign({ title: 'Ulysses', author: 'James Joyce', pages: 730, year: 1922, status: 'dnf', progress: 140, startDate: ds(200), finishDate: ds(180), rating: 2 }, { tags: ['example', 'Classic'] }),
-  ].map(b => cleanBook(Object.assign({ id: uid() }, b)));
+    ['Yashamoq', 'Yu Xua', 'reading', 6], ['Atom odatlar', 'Jeyms Klir', 'reading', 18], ['Baxtiyor oila', 'Shayx Muhammad Sodiq Muhammad Yusuf', 'want', 2],
+    ['O‘tkan kunlar', 'Abdulla Qodiriy', 'finished', 40], ['Usta va Margarita', 'Mixail Bulgakov', 'finished', 95], ['Ufq', 'Said Ahmad', 'paused', 60], ['Jinoyat va jazo', 'Fyodor Dostoyevskiy', 'dnf', 150],
+  ].map(([title, author, status, n], i) => cleanBook({ id: 'ex-' + i + '-' + uid(), title, author, status, date: ds(n) }));
 }
 
 /* ---------- app ---------- */
-const DEFAULT_PREFS = { status: 'all', sort: 'updated', view: 'grid', tag: '', fav: false };
+const DEFAULT_PREFS = { status: 'all', sort: 'date' };
 function timeAgo(iso) {
   if (!iso) return '';
   const s = Math.round((Date.now() - new Date(iso)) / 1000);
@@ -1395,9 +897,7 @@ function App() {
   const [route, setRoute] = useState(() => location.hash === '#stats' ? 'stats' : 'library');
   const [query, setQuery] = useState('');
   const [prefs, setPrefs] = useState(() => Object.assign({}, DEFAULT_PREFS, ls.get('shelfmark.prefs', {})));
-  const [openId, setOpenId] = useState(null);
   const [form, setForm] = useState(null);
-  const [progressId, setProgressId] = useState(null);
   const [account, setAccount] = useState(false);
   const searchRef = useRef();
 
@@ -1412,11 +912,11 @@ function App() {
     document.addEventListener('keydown', k); return () => document.removeEventListener('keydown', k);
   }, []);
 
-  const setPref = (k, v) => setPrefs(p => { const n = Object.assign({}, p, { [k]: v }); ls.set('shelfmark.prefs', { sort: n.sort, view: n.view, status: n.status }); return n; });
+  const setPref = (k, v) => setPrefs(p => { const n = Object.assign({}, p, { [k]: v }); ls.set('shelfmark.prefs', { sort: n.sort, status: n.status }); return n; });
   const go = r => { if (r === 'stats') location.hash = 'stats'; else history.replaceState(null, '', location.pathname + location.search + '#library'); setRoute(r); window.scrollTo(0, 0); };
   const books = useMemo(() => store.list().map(cleanBook), [store.books]);
-  const openBook = id => { setForm(null); setOpenId(id); };
-  const openAdd = init => { setOpenId(null); setForm(init || {}); };
+  const openBook = b => setForm(Object.assign({}, typeof b === 'string' ? cleanBook(store.books[b]) : b));
+  const openAdd = init => setForm(init || {});
   const live = id => store.books[id] && !store.books[id].deleted;
 
   const dataTools = html`<${DataTools} books=${books} />`;
@@ -1432,7 +932,7 @@ function App() {
       </nav>
       <div class="search" role="search">
         <span class="ico">${I.search}</span>
-        <input ref=${searchRef} id="search" type="search" placeholder="Search your shelf, notes and quotes" aria-label="Search your shelf" value=${query} onInput=${e => { setQuery(e.target.value); if (route !== 'library') go('library'); }} onKeyDown=${e => { if (e.key === 'Escape') setQuery(''); }} />
+        <input ref=${searchRef} id="search" type="search" placeholder="Search titles and authors" aria-label="Search your shelf" value=${query} onInput=${e => { setQuery(e.target.value); if (route !== 'library') go('library'); }} onKeyDown=${e => { if (e.key === 'Escape') setQuery(''); }} />
         ${query && html`<button class="clear" aria-label="Clear search" onClick=${() => setQuery('')}>${I.x}</button>`}
       </div>
       <${SyncBadge} onClick=${() => setAccount(true)} />
@@ -1444,7 +944,7 @@ function App() {
       ${showSignInHint && html`<div class="banner"><p>Your books are saved on this device. Sign in to keep them in sync with your phone and other computers.</p><button class="btn sm primary" onClick=${() => setAccount(true)}>Sign in</button><button class="btn sm ghost" onClick=${() => { ls.set('shelfmark.hideSyncHint', true); setAccount(false); Store.emit(); }}>Not now</button></div>`}
       ${!store.loaded ? html`<div class="boot"><span class="spinner" style="display:inline-block;vertical-align:middle;margin-right:10px"></span>Opening your shelf…</div>`
         : route === 'stats' ? html`<${StatsView} books=${books} openBook=${openBook} dataTools=${dataTools} />`
-        : html`<${LibraryView} books=${books} query=${query} setQuery=${setQuery} prefs=${prefs} setPref=${setPref} openBook=${openBook} openProgress=${setProgressId} openAdd=${openAdd}
+        : html`<${LibraryView} books=${books} query=${query} setQuery=${setQuery} prefs=${prefs} setPref=${setPref} openBook=${openBook} openAdd=${openAdd}
             loadExamples=${() => { Store.putMany(exampleBooks()); toast('Added 7 example books. Remove them anytime.'); }} goStats=${e => { e.preventDefault(); go('stats'); }} />`}
     </div></main>
 
@@ -1453,9 +953,7 @@ function App() {
       <a href="#stats" aria-current=${route === 'stats' ? 'page' : null} onClick=${e => { e.preventDefault(); go('stats'); }}>${I.chart}Stats</a>
     </nav>
 
-    ${openId && live(openId) && html`<${BookDetail} id=${openId} onClose=${() => setOpenId(null)} onEdit=${b => { setOpenId(null); setForm(b); }} />`}
-    ${form && html`<${BookForm} initial=${form.id || form.title ? formBook : null} onClose=${() => setForm(null)} onSaved=${id => { setForm(null); setOpenId(id); }} books=${books} onOpenExisting=${b => { setForm(null); setOpenId(b.id); }} />`}
-    ${progressId && live(progressId) && html`<${ProgressModal} book=${cleanBook(store.books[progressId])} onClose=${() => setProgressId(null)} />`}
+    ${form && html`<${BookForm} initial=${form.id || form.title ? formBook : null} onClose=${() => setForm(null)} books=${books} onOpenExisting=${b => setForm(Object.assign({}, b))} />`}
     ${account && html`<${AccountModal} onClose=${() => setAccount(false)} />`}
     <${Toasts} />
   </div>`;
