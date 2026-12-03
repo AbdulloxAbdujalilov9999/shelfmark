@@ -4,4 +4,6 @@
 window.SHELFMARK_CONFIG = {
   supabaseUrl: 'https://lklghgdnshulkkvkskjw.supabase.co',
   supabaseKey: 'sb_publishable_Wq4h_FOw8EbxICtmM49rVg_QWvb4OyW',
+  // Set to true after Google is enabled in Supabase (Authentication → Sign In / Providers → Google)
+  google: false,
 };
